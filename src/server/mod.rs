@@ -135,6 +135,15 @@ struct WindowData {
 }
 
 impl WindowData {
+    /// `class="…" title="…"` for the audit log.
+    fn audit_desc(&self) -> String {
+        format!(
+            "class={:?} title={:?}",
+            self.attrs.class.as_deref().unwrap_or(""),
+            self.attrs.title.as_ref().map(|t| t.name()).unwrap_or("")
+        )
+    }
+
     fn new(override_redirect: bool, dims: WindowDims, activation_token: Option<String>) -> Self {
         Self {
             mapped: false,
@@ -934,6 +943,12 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         };
 
         let mut win = data.get::<&mut WindowData>().unwrap();
+        let audit_title = (win.mapped && !win.attrs.override_redirect).then(|| {
+            (
+                win.attrs.title.as_ref().map(|t| t.name().to_string()),
+                win.attrs.class.clone().unwrap_or_default(),
+            )
+        });
 
         let new_title = match &mut win.attrs.title {
             Some(w) => {
@@ -954,6 +969,15 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         let Some(title) = new_title else {
             return;
         };
+        if let Some((old, class)) = audit_title
+            && old.as_deref() != Some(title.name())
+        {
+            crate::audit!(
+                "x11 title window={:#x} class={class:?} title={:?}",
+                xcb::Xid::resource_id(&window),
+                title.name()
+            );
+        }
 
         if let Some(mut role) = data.get::<&mut SurfaceRole>() {
             if let SurfaceRole::Toplevel(Some(data)) = &mut *role {
@@ -1157,6 +1181,13 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
         };
 
         win.mapped = true;
+        if !win.attrs.override_redirect {
+            crate::audit!(
+                "x11 open window={:#x} {}",
+                xcb::Xid::resource_id(&window),
+                win.audit_desc()
+            );
+        }
     }
 
     pub fn unmap_window(&mut self, window: x::Window) {
@@ -1172,6 +1203,13 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
                 return;
             }
             debug!("unmapping {window:?}");
+            if !win.attrs.override_redirect {
+                crate::audit!(
+                    "x11 close window={:#x} {}",
+                    xcb::Xid::resource_id(&window),
+                    win.audit_desc()
+                );
+            }
 
             if matches!(self.last_focused_toplevel, Some(x) if x == window) {
                 self.last_focused_toplevel.take();

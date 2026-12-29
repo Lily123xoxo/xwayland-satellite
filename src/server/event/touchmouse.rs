@@ -79,6 +79,14 @@ fn config() -> &'static Config {
             config.pinch,
             config.hold_ms
         );
+        crate::audit!(
+            "touch-mouse config classes={:?} frames={} slop={} pinch={} hold={}ms",
+            config.classes,
+            config.frames,
+            config.slop,
+            config.pinch,
+            config.hold_ms
+        );
         config
     })
 }
@@ -129,6 +137,7 @@ struct Finger {
     id: i32,
     start: Pt,
     pos: Pt,
+    down: u32,
 }
 
 struct Gesture {
@@ -155,6 +164,8 @@ pub(super) struct TouchMouse {
     /// has been put back.
     focus: Option<Entity>,
     held: Option<u32>,
+    /// Where Xwayland's cursor was last put by touch (for the audit log).
+    cursor: Pt,
     frames_since_move: u32,
     frames_since_button: u32,
     serial: u32,
@@ -174,6 +185,7 @@ impl TouchMouse {
             queue: VecDeque::new(),
             focus: None,
             held: None,
+            cursor: (0.0, 0.0),
             frames_since_move: 0,
             frames_since_button: u32::MAX,
             serial: 0,
@@ -239,6 +251,7 @@ impl TouchMouse {
                 let f = g.fingers[0];
                 if dist(f.start, f.pos) > cfg.slop {
                     g.mode = Mode::Drag;
+                    crate::audit!("gesture drag start");
                     steps.push(Step::Button {
                         button: BTN_LEFT,
                         pressed: true,
@@ -266,9 +279,11 @@ impl TouchMouse {
                     Mode::TwoFinger => {
                         if (d - g.spread0).abs() > cfg.slop {
                             g.mode = Mode::Pinch;
+                            crate::audit!("gesture pinch start");
                             g.pinch_ref = d;
                         } else if dist(c, g.centroid0) > cfg.slop {
                             g.mode = Mode::Camera;
+                            crate::audit!("gesture camera start");
                             steps.push(Step::Button {
                                 button: BTN_MIDDLE,
                                 pressed: true,
@@ -312,6 +327,23 @@ impl TouchMouse {
         };
         let mode = g.mode;
         let held = time.wrapping_sub(g.down_time) >= config().hold_ms;
+        if let Some(f) = g.fingers.iter().find(|f| f.id == id) {
+            let action = match mode {
+                Mode::Tap if held => "right-click (hold)",
+                Mode::Tap => "left-click",
+                Mode::Drag => "drag end",
+                Mode::TwoFinger => "right-click (two-finger)",
+                Mode::Camera => "camera end",
+                Mode::Pinch => "pinch end",
+                Mode::Done => "none",
+            };
+            crate::audit!(
+                "touch up finger={id} at=({:.0},{:.0}) held={}ms -> {action}",
+                f.pos.0,
+                f.pos.1,
+                time.wrapping_sub(f.down)
+            );
+        }
         g.mode = Mode::Done;
         g.fingers.retain(|f| f.id != id);
         if g.fingers.is_empty() {
@@ -373,6 +405,7 @@ fn pump(world: &World, seat: Entity) {
                         pointer.enter(tm.serial, &server_surface, pos.0, pos.1);
                     }
                     trace!("touch-mouse: cursor to {pos:?}");
+                    tm.cursor = pos;
                     tm.focus = Some(surface);
                     tm.frames_since_move = 0;
                 }
@@ -400,6 +433,19 @@ fn pump(world: &World, seat: Entity) {
                     tm.frames_since_move
                 );
                 pointer.button(tm.serial, tm.now(), button, state);
+                crate::audit!(
+                    "mouse {} {} at=({:.0},{:.0}) frames={}",
+                    match button {
+                        BTN_LEFT => "left",
+                        BTN_RIGHT => "right",
+                        BTN_MIDDLE => "middle",
+                        _ => "other",
+                    },
+                    if pressed { "press" } else { "release" },
+                    tm.cursor.0,
+                    tm.cursor.1,
+                    tm.frames_since_move
+                );
                 tm.held = pressed.then_some(button);
                 tm.frames_since_button = 0;
             }
@@ -417,6 +463,11 @@ fn pump(world: &World, seat: Entity) {
                     tm.now(),
                     wl_pointer::Axis::VerticalScroll,
                     f64::from(dir) * 15.0,
+                );
+                crate::audit!(
+                    "mouse wheel {} ({})",
+                    if dir > 0 { "down" } else { "up" },
+                    if dir > 0 { "zoom in" } else { "zoom out" }
                 );
             }
         }
@@ -488,15 +539,26 @@ pub(super) fn handle_touch<C: XConnection>(
                 let pos = (x * g.scale, y * g.scale);
                 if g.mode == Mode::Tap && g.fingers.len() == 1 {
                     let first = g.fingers[0].pos;
+                    crate::audit!(
+                        "touch down finger={id} at=({:.0},{:.0}) second-finger",
+                        pos.0,
+                        pos.1
+                    );
                     g.fingers.push(Finger {
                         id: *id,
                         start: pos,
                         pos,
+                        down: *time,
                     });
                     g.mode = Mode::TwoFinger;
                     g.centroid0 = mid(first, pos);
                     g.spread0 = dist(first, pos);
                 } else {
+                    crate::audit!(
+                        "touch down finger={id} at=({:.0},{:.0}) ignored",
+                        pos.0,
+                        pos.1
+                    );
                     tm.ignored.push(*id);
                 }
                 return true;
@@ -523,6 +585,21 @@ pub(super) fn handle_touch<C: XConnection>(
                 tm.serial = *serial;
                 tm.set_time(*time);
                 let pos = (x * scale, y * scale);
+                let desc = state
+                    .world
+                    .get::<&WindowData>(s_entity)
+                    .map(|w| w.audit_desc())
+                    .unwrap_or_default();
+                let xid = state
+                    .world
+                    .get::<&x::Window>(s_entity)
+                    .map(|w| xcb::Xid::resource_id(&*w))
+                    .unwrap_or(0);
+                crate::audit!(
+                    "touch down finger={id} at=({:.0},{:.0}) window={xid:#x} {desc}",
+                    pos.0,
+                    pos.1
+                );
                 tm.gesture = Some(Gesture {
                     surface: s_entity,
                     down_time: *time,
@@ -531,6 +608,7 @@ pub(super) fn handle_touch<C: XConnection>(
                         id: *id,
                         start: pos,
                         pos,
+                        down: *time,
                     }],
                     mode: Mode::Tap,
                     centroid0: pos,
@@ -592,6 +670,9 @@ pub(super) fn handle_touch<C: XConnection>(
         }
         E::Cancel => {
             if let Ok(mut tm) = state.world.get::<&mut TouchMouse>(seat) {
+                if tm.gesture.is_some() {
+                    crate::audit!("touch cancel (by compositor)");
+                }
                 tm.gesture = None;
                 tm.ignored.clear();
                 tm.queue.clear();

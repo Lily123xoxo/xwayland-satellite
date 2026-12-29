@@ -31,6 +31,27 @@ substrings, default `runelite`, empty = off), `XWLS_TOUCH_FRAMES` (default 2), `
 picks the button, the click is still sent at the lift). niri spawns satellite, so set
 them in niri's `environment { }` block.
 
+## Audit log
+
+Append-only, one file per local day: `~/.local/state/touch-mouse/YYYY-MM-DD.log` (code in
+`src/audit.rs`). Earlier days are compressed to `.log.zst` with zstd when satellite starts or the
+date rolls over, and never deleted. Read old days with `zstdcat` or `zstdless`. Set
+`XWLS_AUDIT_DIR` to change the folder, or to an empty string to turn it off.
+
+It records satellite starts, X11 toplevel windows opening, closing or changing title (class and
+title; RuneLite's title includes the character name), and for every touch gesture: each finger
+down and up (position, how long it was held, what it was classified as) plus each mouse event it
+produced (button, press or release, cursor position, frames waited). Touchpad and mouse input is
+not logged. Example tap:
+
+    2026-12-29T23:50:01.120+11:00 touch down finger=0 at=(612,402) window=0x600003 class="net-runelite-launcher-Launcher" title="RuneLite - CharacterName"
+    2026-12-29T23:50:01.214+11:00 touch up finger=0 at=(613,402) held=94ms -> left-click
+    2026-12-29T23:50:01.215+11:00 mouse left press at=(612,402) frames=5
+    2026-12-29T23:50:01.236+11:00 mouse left release at=(612,402) frames=6
+
+Size: about 300 bytes per tap. Heavy touch play is roughly 0.4 MB/hour raw and much less once
+compressed.
+
 ## Build / install
 
     cd ~/.local/src/xwayland-satellite-touch

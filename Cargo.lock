@@ -1272,6 +1272,7 @@ dependencies = [
  "fontconfig",
  "fontdue",
  "hecs",
+ "libc",
  "log",
  "macros",
  "num_enum",

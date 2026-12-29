@@ -1,3 +1,4 @@
+pub mod audit;
 mod server;
 pub mod xstate;
 
@@ -72,6 +73,7 @@ pub fn version() -> &'static str {
 
 pub fn main(mut data: impl RunData) -> Option<()> {
     info!("Starting xwayland-satellite version {}", version());
+    audit!("satellite start version={} pid={}", version(), std::process::id());
 
     let socket = ListeningSocket::bind_auto("xwls", 1..=128).unwrap();
     let mut display = Display::new().unwrap();
