@@ -1,0 +1,7 @@
+[Unit]
+Description=Timestamp touch-mouse audit logs (RFC 3161)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/touch-mouse-anchor
+Nice=19

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Check every timestamp token made by touch-mouse-anchor against the logs.
+#
+# For each stamp: re-hash the first N bytes of that day's log, compare with the hash the token
+# covers, and verify the token's TSA signature as of the time it was issued. Prints one line per
+# stamp and exits non-zero if anything fails.
+#
+#   touch-mouse-verify            all days
+#   touch-mouse-verify 2026-12-29 one day
+set -uo pipefail
+
+dir="${XWLS_AUDIT_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/touch-mouse}"
+anchors="$dir/anchors"
+ca=/etc/ssl/certs/ca-certificates.crt
+fail=0
+
+shopt -s nullglob
+if [[ $# -gt 0 ]]; then tsvs=("$anchors/$1.tsv"); else tsvs=("$anchors"/*.tsv); fi
+for tsv in "${tsvs[@]}"; do
+    day=$(basename "$tsv" .tsv)
+    if [[ -e $dir/$day.log ]]; then reader=(cat -- "$dir/$day.log")
+    elif [[ -e $dir/$day.log.zst ]]; then reader=(zstdcat -q -- "$dir/$day.log.zst")
+    else echo "FAIL $day: log file missing"; fail=1; continue; fi
+
+    while IFS=$'\t' read -r when size hash tsa token; do
+        actual=$("${reader[@]}" | head -c "$size" | sha256sum | cut -d' ' -f1)
+        if [[ $actual != "$hash" ]]; then
+            echo "FAIL $day first $size bytes: content changed since stamped at $when"
+            fail=1
+            continue
+        fi
+        stamped=$(openssl ts -reply -in "$anchors/$token" -text 2>/dev/null | sed -n 's/^Time stamp: //p')
+        if [[ -z $stamped ]] ||
+            ! openssl ts -verify -digest "$hash" -in "$anchors/$token" -CAfile "$ca" \
+                -attime "$(date -d "$stamped" +%s)" >/dev/null 2>&1; then
+            echo "FAIL $day first $size bytes: token $token does not verify"
+            fail=1
+            continue
+        fi
+        echo "OK   $day first $size bytes existed unchanged at $(date -d "$stamped" -Iseconds) ($tsa)"
+    done <"$tsv"
+done
+((${#tsvs[@]})) || echo "no stamps yet"
+exit $fail

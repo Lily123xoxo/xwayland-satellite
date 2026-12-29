@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Timestamp the touch-mouse audit logs with an RFC 3161 timestamp authority (TSA).
+#
+# For every daily log that has grown since its last stamp, hash its (uncompressed) content and
+# get a signed timestamp token for that hash. Only the hash is sent. A token proves the first
+# N bytes of that day's log existed, unchanged, at the TSA's time; editing any stamped byte
+# later makes `touch-mouse-verify` fail.
+#
+# Output, next to the logs:
+#   anchors/YYYY-MM-DD.tsv               one row per stamp: local time, bytes, sha256, tsa, token
+#   anchors/YYYY-MM-DD-<time>-<bytes>.tsr  the signed token (includes the TSA certificate)
+set -euo pipefail
+
+dir="${XWLS_AUDIT_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/touch-mouse}"
+anchors="$dir/anchors"
+# Both chain to roots in the system CA store, so tokens verify without extra certificates.
+tsas=(http://timestamp.digicert.com http://timestamp.sectigo.com)
+
+[[ -d $dir ]] || exit 0
+mkdir -p "$anchors"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+shopt -s nullglob
+for f in "$dir"/*.log "$dir"/*.log.zst; do
+    base=$(basename "$f")
+    day=${base%%.log*}
+    # Mid-compression both exist; the .log is the one to read.
+    [[ $f == *.zst && -e $dir/$day.log ]] && continue
+    if [[ $f == *.zst ]]; then reader=(zstdcat -q -- "$f"); else reader=(cat -- "$f"); fi
+
+    tsv="$anchors/$day.tsv"
+    last=0
+    [[ -s $tsv ]] && last=$(tail -n1 "$tsv" | cut -f2)
+    size=$("${reader[@]}" | wc -c)
+    ((size > last)) || continue
+    # The file may still be growing: hash exactly the first $size bytes.
+    hash=$("${reader[@]}" | head -c "$size" | sha256sum | cut -d' ' -f1)
+
+    openssl ts -query -digest "$hash" -sha256 -cert -out "$tmp/q.tsq" 2>/dev/null
+    for tsa in "${tsas[@]}"; do
+        rm -f "$tmp/r.tsr"
+        if curl -fsS --max-time 30 -H 'Content-Type: application/timestamp-query' \
+            --data-binary @"$tmp/q.tsq" "$tsa" -o "$tmp/r.tsr" 2>/dev/null &&
+            openssl ts -verify -digest "$hash" -in "$tmp/r.tsr" \
+                -CAfile /etc/ssl/certs/ca-certificates.crt >/dev/null 2>&1; then
+            token="$day-$(date +%H%M%S)-$size.tsr"
+            mv "$tmp/r.tsr" "$anchors/$token"
+            printf '%s\t%s\t%s\t%s\t%s\n' "$(date -Iseconds)" "$size" "$hash" "$tsa" "$token" >>"$tsv"
+            echo "stamped $day: $size bytes via $tsa"
+            break
+        fi
+    done
+done

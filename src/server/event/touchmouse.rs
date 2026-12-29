@@ -300,14 +300,13 @@ impl TouchMouse {
                         pos: camera_pos,
                     }),
                     Mode::Pinch => {
-                        // Spreading the fingers zooms in. In RuneLite that is a positive
-                        // (downward) wheel step; flipped after testing on 2026-12-29.
+                        // Spreading the fingers zooms in, which is wheel up (confirmed in RuneLite).
                         while d - g.pinch_ref >= cfg.pinch {
-                            steps.push(Step::Scroll(1));
+                            steps.push(Step::Scroll(-1));
                             g.pinch_ref += cfg.pinch;
                         }
                         while g.pinch_ref - d >= cfg.pinch {
-                            steps.push(Step::Scroll(-1));
+                            steps.push(Step::Scroll(1));
                             g.pinch_ref -= cfg.pinch;
                         }
                     }
@@ -338,7 +337,7 @@ impl TouchMouse {
                 Mode::Done => "none",
             };
             crate::audit!(
-                "touch up finger={id} at=({:.0},{:.0}) held={}ms -> {action}",
+                "touch up finger={id} at=({:.0},{:.0}) held={}ms input_time={time} -> {action}",
                 f.pos.0,
                 f.pos.1,
                 time.wrapping_sub(f.down)
@@ -467,7 +466,7 @@ fn pump(world: &World, seat: Entity) {
                 crate::audit!(
                     "mouse wheel {} ({})",
                     if dir > 0 { "down" } else { "up" },
-                    if dir > 0 { "zoom in" } else { "zoom out" }
+                    if dir > 0 { "zoom out" } else { "zoom in" }
                 );
             }
         }
@@ -540,7 +539,7 @@ pub(super) fn handle_touch<C: XConnection>(
                 if g.mode == Mode::Tap && g.fingers.len() == 1 {
                     let first = g.fingers[0].pos;
                     crate::audit!(
-                        "touch down finger={id} at=({:.0},{:.0}) second-finger",
+                        "touch down finger={id} at=({:.0},{:.0}) input_time={time} second-finger",
                         pos.0,
                         pos.1
                     );
@@ -555,7 +554,7 @@ pub(super) fn handle_touch<C: XConnection>(
                     g.spread0 = dist(first, pos);
                 } else {
                     crate::audit!(
-                        "touch down finger={id} at=({:.0},{:.0}) ignored",
+                        "touch down finger={id} at=({:.0},{:.0}) input_time={time} ignored",
                         pos.0,
                         pos.1
                     );
@@ -596,7 +595,7 @@ pub(super) fn handle_touch<C: XConnection>(
                     .map(|w| xcb::Xid::resource_id(&*w))
                     .unwrap_or(0);
                 crate::audit!(
-                    "touch down finger={id} at=({:.0},{:.0}) window={xid:#x} {desc}",
+                    "touch down finger={id} at=({:.0},{:.0}) input_time={time} window={xid:#x} {desc}",
                     pos.0,
                     pos.1
                 );

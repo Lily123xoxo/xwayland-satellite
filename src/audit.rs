@@ -1,7 +1,7 @@
 //! Append-only audit log: X11 toplevel windows and every touch-mouse gesture with the exact
 //! mouse events it produced. One file per local day in `$XWLS_AUDIT_DIR` (default
 //! `$XDG_STATE_HOME/touch-mouse`, i.e. `~/.local/state/touch-mouse`). Set `XWLS_AUDIT_DIR` to an
-//! empty string to disable it. Files from earlier days are compressed with zstd (when it is
+//! empty string to disable it. Under cargo (tests, `cargo run`) it is off unless XWLS_AUDIT_DIR is set. Files from earlier days are compressed with zstd (when it is
 //! installed) and never deleted.
 
 use std::fmt::Arguments;
@@ -27,6 +27,10 @@ unsafe extern "C" {
 fn audit_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XWLS_AUDIT_DIR") {
         return (!dir.is_empty()).then(|| PathBuf::from(dir));
+    }
+    // `cargo test` / `cargo run` set this; never let test windows into the real log.
+    if std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
+        return None;
     }
     let state = std::env::var_os("XDG_STATE_HOME")
         .filter(|s| !s.is_empty())

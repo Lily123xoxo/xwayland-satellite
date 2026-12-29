@@ -36,7 +36,11 @@ them in niri's `environment { }` block.
 Append-only, one file per local day: `~/.local/state/touch-mouse/YYYY-MM-DD.log` (code in
 `src/audit.rs`). Earlier days are compressed to `.log.zst` with zstd when satellite starts or the
 date rolls over, and never deleted. Read old days with `zstdcat` or `zstdless`. Set
-`XWLS_AUDIT_DIR` to change the folder, or to an empty string to turn it off.
+`XWLS_AUDIT_DIR` to change the folder, or to an empty string to turn it off. Under cargo (tests,
+`cargo run`) it is off unless `XWLS_AUDIT_DIR` is set, so test windows never reach the real log.
+
+Every line starts with a local timestamp (ms, with UTC offset). Touch lines also carry
+`input_time`, the compositor's own timestamp for that touch event (ms, monotonic clock).
 
 It records satellite starts, X11 toplevel windows opening, closing or changing title (class and
 title; RuneLite's title includes the character name), and for every touch gesture: each finger
@@ -44,13 +48,35 @@ down and up (position, how long it was held, what it was classified as) plus eac
 produced (button, press or release, cursor position, frames waited). Touchpad and mouse input is
 not logged. Example tap:
 
-    2026-12-29T23:50:01.120+11:00 touch down finger=0 at=(612,402) window=0x600003 class="net-runelite-launcher-Launcher" title="RuneLite - CharacterName"
-    2026-12-29T23:50:01.214+11:00 touch up finger=0 at=(613,402) held=94ms -> left-click
+    2026-12-29T23:50:01.120+11:00 touch down finger=0 at=(612,402) input_time=8123401 window=0x600003 class="net-runelite-launcher-Launcher" title="RuneLite - CharacterName"
+    2026-12-29T23:50:01.214+11:00 touch up finger=0 at=(613,402) held=94ms input_time=8123495 -> left-click
     2026-12-29T23:50:01.215+11:00 mouse left press at=(612,402) frames=5
     2026-12-29T23:50:01.236+11:00 mouse left release at=(612,402) frames=6
 
 Size: about 300 bytes per tap. Heavy touch play is roughly 0.4 MB/hour raw and much less once
 compressed.
+
+### Trusted timestamps
+
+`tools/touch-mouse-anchor` (installed to `~/.local/bin`, run every 30 minutes by the user timer
+`touch-mouse-anchor.timer`) sends the SHA-256 of each daily log that has grown to an RFC 3161
+timestamp authority (DigiCert, falling back to Sectigo). Only the hash leaves the machine. The
+signed tokens and an index go to `anchors/` next to the logs. A token proves the first N bytes of
+that day's log existed, unchanged, at the authority's time.
+
+`touch-mouse-verify [YYYY-MM-DD]` re-hashes each stamped prefix and checks each token's
+signature as of its issue time. It prints OK/FAIL per stamp and fails on any edit to stamped
+content. Run `touch-mouse-anchor` by hand to stamp immediately (e.g. right after a session).
+
+Limits: the logs are written on this machine, so the stamps prove that a log existed by a given
+time and wasn't edited afterwards. They can't prove the log was truthful when it was written.
+Lines written since the last stamp are unprotected until the next run.
+
+Install:
+
+    install -m755 tools/touch-mouse-anchor tools/touch-mouse-verify ~/.local/bin/
+    install -m644 tools/systemd/touch-mouse-anchor.{service,timer} ~/.config/systemd/user/
+    systemctl --user daemon-reload && systemctl --user enable --now touch-mouse-anchor.timer
 
 ## Build / install
 
