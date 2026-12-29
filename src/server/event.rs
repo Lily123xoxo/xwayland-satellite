@@ -1,3 +1,5 @@
+pub(super) mod touchmouse;
+
 use super::clientside::LateInitObjectKey;
 use super::decoration::DecorationMarker;
 use super::*;
@@ -638,6 +640,15 @@ impl Event for client::wl_pointer::Event {
                 else {
                     if let Some(&DecorationMarker { parent }) = surface.data() {
                         drop(query);
+                        touchmouse::real_pointer(
+                            &state.world,
+                            target,
+                            touchmouse::RealEvent::Enter {
+                                serial,
+                                surface: None,
+                                pos: (surface_x, surface_y),
+                            },
+                        );
                         state
                             .world
                             .insert_one(target, CurrentSurface::Decoration(parent))
@@ -651,11 +662,22 @@ impl Event for client::wl_pointer::Event {
 
                 let server = state.world.get::<&WlPointer>(target).unwrap();
                 cmd.insert(target, (*scale,));
+                let forward_enter = touchmouse::real_pointer(
+                    &state.world,
+                    target,
+                    touchmouse::RealEvent::Enter {
+                        serial,
+                        surface: surface_entity,
+                        pos: (surface_x * scale.0, surface_y * scale.0),
+                    },
+                );
 
                 let surface_is_popup = matches!(role, SurfaceRole::Popup(_));
                 let mut do_enter = || {
                     debug!("pointer entering {} ({serial} {})", surface.id(), scale.0);
-                    server.enter(serial, surface, surface_x * scale.0, surface_y * scale.0);
+                    if forward_enter {
+                        server.enter(serial, surface, surface_x * scale.0, surface_y * scale.0);
+                    }
                     connection.raise_to_top(*window);
                     if !surface_is_popup {
                         state.last_hovered = Some(*window);
@@ -691,6 +713,11 @@ impl Event for client::wl_pointer::Event {
                 cmd.run_on(&mut state.world);
             }
             Self::Leave { serial, surface } => {
+                let forward_leave = touchmouse::real_pointer(
+                    &state.world,
+                    target,
+                    touchmouse::RealEvent::Leave { serial },
+                );
                 let _ = state.world.remove_one::<PendingEnter>(target);
                 if !surface.is_alive() {
                     return;
@@ -700,6 +727,9 @@ impl Event for client::wl_pointer::Event {
                     state.world.remove_one::<CurrentSurface>(target)
                 {
                     decoration::handle_pointer_leave(state, parent);
+                    return;
+                }
+                if !forward_leave {
                     return;
                 }
 
@@ -724,6 +754,22 @@ impl Event for client::wl_pointer::Event {
             } => {
                 if !handle_pending_enter(target, state, "motion") {
                     return;
+                }
+                {
+                    let scale = state
+                        .world
+                        .get::<&SurfaceScaleFactor>(target)
+                        .map(|s| s.0)
+                        .unwrap_or(1.0);
+                    if !touchmouse::real_pointer(
+                        &state.world,
+                        target,
+                        touchmouse::RealEvent::Motion {
+                            pos: (surface_x * scale, surface_y * scale),
+                        },
+                    ) {
+                        return;
+                    }
                 }
                 {
                     let Ok(surface) = state.world.get::<&CurrentSurface>(target) else {
@@ -754,6 +800,13 @@ impl Event for client::wl_pointer::Event {
                 state: button_state,
             } => {
                 if !handle_pending_enter(target, state, "click") {
+                    return;
+                }
+                if !touchmouse::real_pointer(
+                    &state.world,
+                    target,
+                    touchmouse::RealEvent::Button { serial },
+                ) {
                     return;
                 }
                 let mut cmd = CommandBuffer::new();
@@ -798,6 +851,16 @@ impl Event for client::wl_pointer::Event {
                 cmd.run_on(&mut state.world);
             }
             _ => {
+                if matches!(
+                    self,
+                    Self::Axis { .. }
+                        | Self::AxisSource { .. }
+                        | Self::AxisDiscrete { .. }
+                        | Self::AxisValue120 { .. }
+                ) && !touchmouse::real_pointer(&state.world, target, touchmouse::RealEvent::Axis)
+                {
+                    return;
+                }
                 let (server, current_surface) = state
                     .world
                     .query_one_mut::<(&WlPointer, Option<&CurrentSurface>)>(target)
@@ -937,6 +1000,9 @@ impl Event for client::wl_keyboard::Event {
 
 impl Event for client::wl_touch::Event {
     fn handle<C: XConnection>(self, target: Entity, state: &mut ServerState<C>) {
+        if touchmouse::handle_touch(&self, target, state) {
+            return;
+        }
         match self {
             Self::Down {
                 serial,

@@ -140,6 +140,7 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
                 if configured {
                     client.commit();
                 }
+                super::event::touchmouse::on_commit(&state.world, *entity);
             }
             Request::<WlSurface>::Destroy => {
                 if !data.has::<x::Window>() {
